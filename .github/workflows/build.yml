@@ -1455,7 +1455,10 @@ jobs:
               fi
 
               setup_script="$(mktemp)"
-              curl -fLSs "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh" -o "$setup_script"
+              # 上游 main 的 setup.sh 已把 clone 源改为第三方 git.zako.shirkneko.top:20004，
+              # GitHub Actions runner 访问它会长时间无响应；v3.0.0 的脚本与 main 只差 clone
+              # 源这一行，仍从 GitHub 拉取，故固定使用该版本。
+              curl -fLSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/v3.0.0/kernel/setup.sh" -o "$setup_script"
               if grep -qF 'git checkout "$1" && echo "[-] Checked out $1." || echo "[-] Checkout default branch"' "$setup_script"; then
                 sed -i '/git checkout "\$1" && echo /c\        git checkout "$1" && echo "[-] Checked out $1."' "$setup_script"
               fi
@@ -1727,7 +1730,7 @@ jobs:
                   if any((base / marker).exists() for marker in markers):
                       candidates.append(base)
                       seen.add(resolved)
-              elif (base / "ksu.c").exists():
+              elif (base / "ksu.c").exists() or (base / "Kbuild").exists():
                   candidates.append(base)
                   seen.add(resolved)
 
@@ -1878,34 +1881,66 @@ jobs:
             VERSION_TEMPLATE="v\$1-$GIT_HASH@$BRANCH_NAME"
           fi
 
-          awk -v body="$VERSION_TEMPLATE" '
-            BEGIN {
-              in_block = 0
-              replaced = 0
-            }
-            /^[[:space:]]*define get_ksu_version_full$/ {
-              print
-              print body
-              in_block = 1
-              replaced = 1
-              next
-            }
-            in_block && /^[[:space:]]*endef$/ {
-              print
-              in_block = 0
-              next
-            }
-            !in_block {
-              print
-            }
-            END {
-              if (!replaced) {
-                exit 1
+          if grep -q '^[[:space:]]*define get_ksu_version_full$' "$KBUILD_FILE"; then
+            awk -v body="$VERSION_TEMPLATE" '
+              BEGIN {
+                in_block = 0
+                replaced = 0
               }
-            }
-          ' "$KBUILD_FILE" > "${KBUILD_FILE}.tmp" && mv "${KBUILD_FILE}.tmp" "$KBUILD_FILE"
+              /^[[:space:]]*define get_ksu_version_full$/ {
+                print
+                print body
+                in_block = 1
+                replaced = 1
+                next
+              }
+              in_block && /^[[:space:]]*endef$/ {
+                print
+                in_block = 0
+                next
+              }
+              !in_block {
+                print
+              }
+              END {
+                if (!replaced) {
+                  exit 1
+                }
+              }
+            ' "$KBUILD_FILE" > "${KBUILD_FILE}.tmp" && mv "${KBUILD_FILE}.tmp" "$KBUILD_FILE"
 
-          echo "已更新 get_ksu_version_full 模板: $VERSION_TEMPLATE"
+            echo "已更新 get_ksu_version_full 模板: $VERSION_TEMPLATE"
+          elif grep -q '^KSU_VERSION_FULL :=' "$KBUILD_FILE"; then
+            # SukiSU-Nova 用普通 Make 变量代替了 get_ksu_version_full 函数
+            if [ -n "$CUSTOM_TAG" ]; then
+              NOVA_VERSION_BODY='v$(VERSION_TAG)-'"${CUSTOM_TAG}"'@'"${BRANCH_NAME}[${GIT_HASH}]"
+            else
+              NOVA_VERSION_BODY='v$(VERSION_TAG)-'"${GIT_HASH}"'@'"${BRANCH_NAME}"
+            fi
+            awk -v body="$NOVA_VERSION_BODY" '
+              BEGIN {
+                replaced = 0
+              }
+              /^KSU_VERSION_FULL :=/ {
+                print "KSU_VERSION_FULL := " body
+                replaced = 1
+                next
+              }
+              {
+                print
+              }
+              END {
+                if (!replaced) {
+                  exit 1
+                }
+              }
+            ' "$KBUILD_FILE" > "${KBUILD_FILE}.tmp" && mv "${KBUILD_FILE}.tmp" "$KBUILD_FILE"
+
+            echo "已更新 KSU_VERSION_FULL: $NOVA_VERSION_BODY"
+          else
+            echo "::error::未找到可定制的 SukiSU 版本定义（get_ksu_version_full / KSU_VERSION_FULL）" >&2
+            exit 1
+          fi
 
       - name: 应用 SUSFS 补丁
         if: inputs.enable_susfs && inputs.ksu_variant != 'None'

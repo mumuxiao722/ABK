@@ -767,13 +767,41 @@ void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr)
     bool ret = schedule_work(&stop_input_hook_work);
     pr_info("unregister input kprobe: %d!\n", ret);
 }'''
-    text = replace_or_confirm(
-        text,
-        old_stop_input,
-        new_stop_input,
-        "ksu input inline hook disabled",
-        "ksu_stop_input_hook_runtime",
-    )
+    # SukiSU-Nova 精简了该函数（去掉了 ret/pr_info），保留其原有日志行为。
+    nova_stop_input = r'''void ksu_stop_input_hook_runtime(void)
+{
+    static bool input_hook_stopped = false;
+    if (input_hook_stopped) {
+        return;
+    }
+    input_hook_stopped = true;
+    schedule_work(&stop_input_hook_work);
+}'''
+    new_stop_input_nova = r'''void ksu_stop_input_hook_runtime(void)
+{
+    static bool input_hook_stopped = false;
+    if (input_hook_stopped) {
+        return;
+    }
+    input_hook_stopped = true;
+#ifdef CONFIG_KSU_SUSFS
+    if (static_key_enabled(&ksu_is_input_hook_enabled)) {
+        static_branch_disable(&ksu_is_input_hook_enabled);
+        pr_info("ksu input inline hook disabled\n");
+    }
+#endif
+    schedule_work(&stop_input_hook_work);
+}'''
+    if nova_stop_input in text:
+        text = text.replace(nova_stop_input, new_stop_input_nova, 1)
+    else:
+        text = replace_or_confirm(
+            text,
+            old_stop_input,
+            new_stop_input,
+            "ksu input inline hook disabled",
+            "ksu_stop_input_hook_runtime",
+        )
 
     old_init = r'''void __init ksu_ksud_init()
 {
