@@ -430,6 +430,8 @@ jobs:
           android15 6.6 82 2025-04
           android15 6.6 87 2025-05
           android15 6.6 89 2025-06
+          android15 6.6 92 2025-07
+          android15 6.6 98 2025-08
           android15 6.6 98 2025-09
           android15 6.6 102 2025-10
           android15 6.6 118 2026-01
@@ -1140,13 +1142,18 @@ jobs:
             https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-6.4.1.git gcc
 
           FORMATTED_BRANCH="${{ inputs.android_version }}-${{ inputs.kernel_version }}-${{ inputs.os_patch_level }}"
-          echo "初始化 repo，分支: common-${FORMATTED_BRANCH}"
+          KERNEL_COMMON_BRANCH="$FORMATTED_BRANCH"
+          # android15/6.6 的 2025-07 月度构建固定使用 kernel/common 的 r10 发布分支
+          if [ "$FORMATTED_BRANCH" = "android15-6.6-2025-07" ]; then
+            KERNEL_COMMON_BRANCH="android15-6.6-2025-07_r10"
+          fi
+          echo "初始化 repo，分支: common-${FORMATTED_BRANCH}，kernel/common: ${KERNEL_COMMON_BRANCH}"
 
           if [ "$ABK_LOCAL_CACHE_ENABLED" = "true" ]; then
             python3 "$GITHUB_WORKSPACE/.github/scripts/cached-downloads.py" sync-repo \
               --repo "$REPO" --manifest-url https://android.googlesource.com/kernel/manifest \
               --branch "common-${FORMATTED_BRANCH}" --destination "$KERNEL_ROOT" \
-              --kernel-branch "$FORMATTED_BRANCH"
+              --kernel-branch "$KERNEL_COMMON_BRANCH"
           else
             $REPO init --depth=1 -u https://android.googlesource.com/kernel/manifest -b common-${FORMATTED_BRANCH} --repo-rev=v2.16
 
@@ -1167,12 +1174,35 @@ jobs:
               return 1
             }
 
-            REMOTE_BRANCH=$(retry_git_ls_remote https://android.googlesource.com/kernel/common "$FORMATTED_BRANCH")
+            REMOTE_BRANCH=$(retry_git_ls_remote https://android.googlesource.com/kernel/common "$KERNEL_COMMON_BRANCH")
             DEFAULT_MANIFEST_PATH=.repo/manifests/default.xml
 
-            if grep -q deprecated <<< $REMOTE_BRANCH; then
-              echo "检测到已弃用的分支: $FORMATTED_BRANCH"
-              sed -i "s/\"${FORMATTED_BRANCH}\"/\"deprecated\/${FORMATTED_BRANCH}\"/g" $DEFAULT_MANIFEST_PATH
+            # kernel/common 的发布版本可能是 tag（如 _r10），也兼容普通分支与已弃用分支
+            KERNEL_COMMON_REF=""
+            if grep -qF $'\t'"refs/tags/${KERNEL_COMMON_BRANCH}" <<< "$REMOTE_BRANCH"; then
+              KERNEL_COMMON_REF="refs/tags/${KERNEL_COMMON_BRANCH}"
+            elif grep -qF $'\t'"refs/heads/deprecated/${KERNEL_COMMON_BRANCH}" <<< "$REMOTE_BRANCH"; then
+              KERNEL_COMMON_REF="refs/heads/deprecated/${KERNEL_COMMON_BRANCH}"
+            elif grep -qF $'\t'"refs/heads/${KERNEL_COMMON_BRANCH}" <<< "$REMOTE_BRANCH"; then
+              KERNEL_COMMON_REF="refs/heads/${KERNEL_COMMON_BRANCH}"
+            fi
+
+            if [ "$KERNEL_COMMON_BRANCH" = "$FORMATTED_BRANCH" ]; then
+              if [ "$KERNEL_COMMON_REF" = "refs/heads/deprecated/${KERNEL_COMMON_BRANCH}" ]; then
+                echo "检测到已弃用的分支: $KERNEL_COMMON_BRANCH"
+                sed -i "s/\"${KERNEL_COMMON_BRANCH}\"/\"deprecated\/${KERNEL_COMMON_BRANCH}\"/g" "$DEFAULT_MANIFEST_PATH"
+              fi
+            else
+              if [ -z "$KERNEL_COMMON_REF" ]; then
+                echo "::error::kernel/common 中找不到 ${KERNEL_COMMON_BRANCH}" >&2
+                exit 1
+              fi
+              mkdir -p .repo/local_manifests
+              printf '%s\n' \
+                '<?xml version="1.0" encoding="UTF-8"?>' \
+                '<manifest>' \
+                "  <extend-project name=\"kernel/common\" revision=\"${KERNEL_COMMON_REF}\" upstream=\"${KERNEL_COMMON_REF}\" />" \
+                '</manifest>' > .repo/local_manifests/abk-kernel-branch.xml
             fi
 
             repo_sync_retry() {
