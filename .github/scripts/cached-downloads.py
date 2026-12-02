@@ -162,10 +162,19 @@ def revisions(manifest):
 
 def configure_kernel_branch(client, branch):
     output = run(["git", "ls-remote", "https://android.googlesource.com/kernel/common",
-                  f"refs/heads/{branch}", f"refs/heads/deprecated/{branch}"], capture=True, retry=True)
-    refs = {name: sha for sha, name in (line.split() for line in output.splitlines())}
-    selected = f"refs/heads/{branch}" if f"refs/heads/{branch}" in refs else f"refs/heads/deprecated/{branch}"
-    if selected not in refs:
+                  f"refs/heads/{branch}", f"refs/heads/deprecated/{branch}", f"refs/tags/{branch}"],
+                 capture=True, retry=True)
+    refs = {name: sha for sha, name in (line.split() for line in output.splitlines() if line.strip())}
+    # kernel/common 的发布版本可能是 tag（如 _r10），也兼容普通分支与已弃用分支
+    selected = next(
+        (candidate for candidate in (
+            f"refs/tags/{branch}",
+            f"refs/heads/deprecated/{branch}",
+            f"refs/heads/{branch}",
+        ) if candidate in refs),
+        "",
+    )
+    if not selected:
         raise ValueError(f"kernel branch not found: {branch}")
     directory = client / ".repo/local_manifests"
     directory.mkdir(parents=True, exist_ok=True)
